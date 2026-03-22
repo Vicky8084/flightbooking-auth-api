@@ -5,10 +5,6 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-/**
- * ✅ INTERNAL USE ONLY - For Auth API to receive password from DB API
- * This DTO is used ONLY for login verification and should never be exposed to clients
- */
 @Data
 @Builder
 @NoArgsConstructor
@@ -16,7 +12,7 @@ import lombok.NoArgsConstructor;
 public class UserWithPassword {
     private Long id;
     private String email;
-    private String password;  // Only for authentication verification
+    private String password;
     private String fullName;
     private String phoneNumber;
     private String role;

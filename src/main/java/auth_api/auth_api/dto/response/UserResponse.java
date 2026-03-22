@@ -1,6 +1,5 @@
 package auth_api.auth_api.dto.response;
 
-
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -20,5 +19,4 @@ public class UserResponse {
     private String airlineName;
     private String status;
     private boolean isActive;
-    //private String password;
 }

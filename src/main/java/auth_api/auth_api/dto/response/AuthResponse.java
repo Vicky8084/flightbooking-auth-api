@@ -1,6 +1,5 @@
 package auth_api.auth_api.dto.response;
 
-
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;

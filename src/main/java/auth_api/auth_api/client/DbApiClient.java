@@ -5,19 +5,19 @@ import auth_api.auth_api.dto.response.UserWithPassword;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Map;
+
 @FeignClient(name = "db-api", url = "${db.api.url}")
 public interface DbApiClient {
 
-    /**
-     * ✅ Get user by email WITHOUT password (for general use)
-     */
+    // ========== USER ENDPOINTS ==========
+
+    @PostMapping("/users")
+    Map<String, Object> createUser(@RequestBody Map<String, Object> user);
+
     @GetMapping("/users/email/{email}")
     UserResponse getUserByEmail(@PathVariable("email") String email);
 
-    /**
-     * ✅ NEW: Get user with password for authentication
-     * Uses internal endpoint that returns password field
-     */
     @GetMapping("/users/email/{email}/with-password")
     UserWithPassword getUserWithPasswordByEmail(@PathVariable("email") String email);
 
@@ -26,4 +26,9 @@ public interface DbApiClient {
 
     @PutMapping("/users/{userId}/password")
     Void updatePassword(@PathVariable("userId") Long userId, @RequestParam("password") String password);
+
+    // ========== AIRLINE ENDPOINTS ==========
+
+    @PostMapping("/airlines")
+    Map<String, Object> createAirline(@RequestBody Map<String, Object> airline);
 }
