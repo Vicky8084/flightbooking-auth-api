@@ -6,6 +6,7 @@ import auth_api.auth_api.dto.request.RefreshTokenRequest;
 import auth_api.auth_api.dto.request.ValidateTokenRequest;
 import auth_api.auth_api.dto.response.AuthResponse;
 import auth_api.auth_api.dto.response.UserResponse;
+import auth_api.auth_api.dto.response.UserWithPassword;
 import auth_api.auth_api.dto.response.ValidateTokenResponse;
 import auth_api.auth_api.exception.CustomExceptions;
 import auth_api.auth_api.security.JwtUtil;
@@ -28,28 +29,28 @@ public class AuthService {
     private final Set<String> tokenBlacklist = new HashSet<>();
 
     /**
-     * LOGIN ENDPOINT - ✅ FULLY WORKING WITH PASSWORD VERIFICATION
+     * LOGIN ENDPOINT - ✅ USES UserWithPassword for password verification
      */
     public AuthResponse login(LoginRequest request) {
         try {
-            // 1. Get user from DB API
-            UserResponse user = dbApiClient.getUserByEmail(request.getEmail());
+            // ✅ Use endpoint that returns password for verification
+            UserWithPassword user = dbApiClient.getUserWithPasswordByEmail(request.getEmail());
 
             if (user == null) {
                 throw new CustomExceptions.InvalidCredentialsException("Invalid email or password");
             }
 
-            // 2. Check if user is active
+            // Check if user is active
             if (!user.isActive() || !"ACTIVE".equals(user.getStatus())) {
                 throw new CustomExceptions.UnauthorizedException("Account is not active. Status: " + user.getStatus());
             }
 
-            // 3. ✅ FIXED: VERIFY PASSWORD USING BCRYPT
+            // ✅ VERIFY PASSWORD USING BCRYPT
             if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
                 throw new CustomExceptions.InvalidCredentialsException("Invalid email or password");
             }
 
-            // 4. Generate tokens
+            // Generate tokens
             String token = jwtUtil.generateToken(
                     user.getId(),
                     user.getEmail(),
@@ -79,7 +80,7 @@ public class AuthService {
     }
 
     /**
-     * TOKEN VALIDATION - ✅ WORKING
+     * TOKEN VALIDATION - ✅ Uses UserResponse (no password)
      */
     public ValidateTokenResponse validateToken(ValidateTokenRequest request) {
         String token = request.getToken();
@@ -119,7 +120,7 @@ public class AuthService {
     }
 
     /**
-     * REFRESH TOKEN - ✅ WORKING
+     * REFRESH TOKEN - ✅ Uses UserResponse (no password)
      */
     public AuthResponse refreshToken(RefreshTokenRequest request) {
         String refreshToken = request.getRefreshToken();
@@ -139,7 +140,7 @@ public class AuthService {
         String email = jwtUtil.extractUsername(refreshToken);
 
         try {
-            // Get fresh user data from DB API
+            // Get fresh user data from DB API (no password needed)
             UserResponse user = dbApiClient.getUserById(userId);
 
             // Generate new tokens
@@ -179,7 +180,7 @@ public class AuthService {
     }
 
     /**
-     * FORGOT PASSWORD - ✅ WORKING
+     * FORGOT PASSWORD - ✅ Uses UserResponse (no password needed)
      */
     public void forgotPassword(String email) {
         try {

@@ -20,5 +20,5 @@ public class UserResponse {
     private String airlineName;
     private String status;
     private boolean isActive;
-    private String password;
+    //private String password;
 }
