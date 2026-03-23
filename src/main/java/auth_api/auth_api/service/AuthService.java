@@ -1,6 +1,7 @@
 package auth_api.auth_api.service;
 
 import auth_api.auth_api.client.DbApiClient;
+import auth_api.auth_api.client.NotificationApiClient;
 import auth_api.auth_api.dto.request.LoginRequest;
 import auth_api.auth_api.dto.request.RefreshTokenRequest;
 import auth_api.auth_api.dto.request.ValidateTokenRequest;
@@ -11,30 +12,36 @@ import auth_api.auth_api.dto.response.ValidateTokenResponse;
 import auth_api.auth_api.exception.CustomExceptions;
 import auth_api.auth_api.security.JwtUtil;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AuthService {
 
     private final DbApiClient dbApiClient;
     private final JwtUtil jwtUtil;
     private final PasswordEncoder passwordEncoder;
+    private final StringRedisTemplate redisTemplate;
+    private final NotificationApiClient notificationApiClient;
 
-    private final Set<String> tokenBlacklist = new HashSet<>();
+    private static final String TOKEN_BLACKLIST_PREFIX = "BLACKLISTED_TOKEN:";
+    private static final String RESET_TOKEN_PREFIX = "RESET_TOKEN:";
+    private static final int RESET_TOKEN_EXPIRY_MINUTES = 30;
 
     /**
-     * ✅ LOGIN - Check if user is ACTIVE
+     * LOGIN - Check if user is ACTIVE
      */
-    // auth_api/auth_api/service/AuthService.java
-
     public AuthResponse login(LoginRequest request) {
+        log.info("Login attempt for email: {}", request.getEmail());
+
         try {
             // Get user with password from DB API
             UserWithPassword user = dbApiClient.getUserWithPasswordByEmail(request.getEmail());
@@ -43,7 +50,7 @@ public class AuthService {
                 throw new CustomExceptions.InvalidCredentialsException("Invalid email or password");
             }
 
-            // ✅ ✅ ✅ CRITICAL FIX: Check if user is ACTIVE
+            // Check if user is ACTIVE
             if (!"ACTIVE".equals(user.getStatus())) {
                 String message;
                 if ("PENDING".equals(user.getStatus())) {
@@ -74,6 +81,8 @@ public class AuthService {
 
             String refreshToken = jwtUtil.generateRefreshToken(user.getId(), user.getEmail());
 
+            log.info("✅ Login successful for user: {}", user.getEmail());
+
             return AuthResponse.builder()
                     .token(token)
                     .refreshToken(refreshToken)
@@ -90,12 +99,13 @@ public class AuthService {
         } catch (CustomExceptions.UnauthorizedException e) {
             throw e;
         } catch (Exception e) {
+            log.error("Login failed for email: {}", request.getEmail(), e);
             throw new CustomExceptions.InvalidCredentialsException("Invalid email or password");
         }
     }
 
     /**
-     * ✅ REFRESH TOKEN
+     * REFRESH TOKEN
      */
     public AuthResponse refreshToken(RefreshTokenRequest request) {
         String refreshToken = request.getRefreshToken();
@@ -106,7 +116,8 @@ public class AuthService {
         }
 
         // Check if token is blacklisted
-        if (tokenBlacklist.contains(refreshToken)) {
+        String blacklistKey = TOKEN_BLACKLIST_PREFIX + refreshToken;
+        if (Boolean.TRUE.equals(redisTemplate.hasKey(blacklistKey))) {
             throw new CustomExceptions.InvalidTokenException("Refresh token has been revoked");
         }
 
@@ -118,7 +129,7 @@ public class AuthService {
             // Get fresh user data from DB API
             UserResponse user = dbApiClient.getUserById(userId);
 
-            // ✅ Check if user is still ACTIVE
+            // Check if user is still ACTIVE
             if (!"ACTIVE".equals(user.getStatus())) {
                 throw new CustomExceptions.UnauthorizedException("Account is not active. Status: " + user.getStatus());
             }
@@ -134,6 +145,8 @@ public class AuthService {
 
             String newRefreshToken = jwtUtil.generateRefreshToken(user.getId(), user.getEmail());
 
+            log.info("✅ Token refreshed for user: {}", user.getEmail());
+
             return AuthResponse.builder()
                     .token(newToken)
                     .refreshToken(newRefreshToken)
@@ -148,18 +161,20 @@ public class AuthService {
                     .build();
 
         } catch (Exception e) {
+            log.error("Refresh token failed for user ID: {}", userId, e);
             throw new CustomExceptions.UserNotFoundException("User not found");
         }
     }
 
     /**
-     * ✅ VALIDATE TOKEN
+     * VALIDATE TOKEN
      */
     public ValidateTokenResponse validateToken(ValidateTokenRequest request) {
         String token = request.getToken();
 
         // Check if token is blacklisted
-        if (tokenBlacklist.contains(token)) {
+        String blacklistKey = TOKEN_BLACKLIST_PREFIX + token;
+        if (Boolean.TRUE.equals(redisTemplate.hasKey(blacklistKey))) {
             return ValidateTokenResponse.builder()
                     .valid(false)
                     .message("Token has been revoked")
@@ -193,73 +208,100 @@ public class AuthService {
     }
 
     /**
-     * ✅ LOGOUT - Blacklist token
+     * LOGOUT - Blacklist token in Redis
      */
     public void logout(String token) {
-        tokenBlacklist.add(token);
+        try {
+            // Get token expiration time
+            java.util.Date expiration = jwtUtil.extractExpiration(token);
+            if (expiration != null) {
+                long ttlMillis = expiration.getTime() - System.currentTimeMillis();
+
+                if (ttlMillis > 0) {
+                    String blacklistKey = TOKEN_BLACKLIST_PREFIX + token;
+                    redisTemplate.opsForValue().set(blacklistKey, "revoked", ttlMillis, TimeUnit.MILLISECONDS);
+                    log.info("Token blacklisted, will expire in {} ms", ttlMillis);
+                }
+            }
+        } catch (Exception e) {
+            log.error("Error during logout: {}", e.getMessage());
+            // Still consider logout successful even if Redis fails
+        }
     }
 
     /**
-     * ✅ FORGOT PASSWORD
+     * FORGOT PASSWORD - Send OTP via Notification API
      */
     public void forgotPassword(String email) {
+        log.info("Forgot password request for email: {}", email);
+
         try {
+            UserResponse user = dbApiClient.getUserByEmail(email);
+            if (user == null) {
+                log.warn("Forgot password request for non-existent email: {}", email);
+                // Don't throw exception for security - just return silently
+                return;
+            }
+
+            // Generate password reset OTP
+            Map<String, Object> otpRequest = new HashMap<>();
+            otpRequest.put("email", email);
+            otpRequest.put("name", user.getFullName());
+            otpRequest.put("type", "PASSWORD_RESET");
+
+            // Call Notification API to generate and send OTP
+            notificationApiClient.generateOtp(otpRequest);
+
+            log.info("✅ Password reset OTP sent to: {}", email);
+
+        } catch (Exception e) {
+            log.error("Forgot password failed for email: {}", email, e);
+            // Don't throw exception for security
+        }
+    }
+
+    /**
+     * RESET PASSWORD - Verify OTP and update password
+     */
+    public void resetPassword(String email, String otp, String newPassword) {
+        log.info("Reset password request for email: {}", email);
+
+        try {
+            // Verify OTP with Notification API
+            Map<String, Object> verifyRequest = new HashMap<>();
+            verifyRequest.put("email", email);
+            verifyRequest.put("otp", otp);
+
+            Map<String, Object> verificationResponse = notificationApiClient.verifyOtp(verifyRequest);
+
+            if (verificationResponse == null || !Boolean.TRUE.equals(verificationResponse.get("success"))) {
+                throw new CustomExceptions.InvalidTokenException("Invalid or expired OTP");
+            }
+
+            // Get user from DB
             UserResponse user = dbApiClient.getUserByEmail(email);
             if (user == null) {
                 throw new CustomExceptions.UserNotFoundException("User not found");
             }
 
-            // Generate password reset token
-            String resetToken = jwtUtil.generateToken(
-                    user.getId(),
-                    user.getEmail(),
-                    "RESET",
-                    "ACTIVE",
-                    null
-            );
-
-            // TODO: Send email with reset token via Notification API
-            System.out.println("Reset token for " + email + ": " + resetToken);
-            System.out.println("Reset link: http://localhost:8083/api/auth/reset-password?token=" + resetToken);
-
-        } catch (Exception e) {
-            // Don't reveal if user exists or not
-            throw new CustomExceptions.BadRequestException("Unable to process request");
-        }
-    }
-
-    /**
-     * ✅ RESET PASSWORD
-     */
-    public void resetPassword(String token, String newPassword) {
-        // Validate reset token
-        if (!jwtUtil.validateToken(token)) {
-            throw new CustomExceptions.InvalidTokenException("Invalid or expired reset token");
-        }
-
-        Long userId = jwtUtil.extractUserId(token);
-        String role = jwtUtil.extractRole(token);
-
-        if (!"RESET".equals(role)) {
-            throw new CustomExceptions.InvalidTokenException("Invalid reset token");
-        }
-
-        try {
             // Encrypt new password
             String encryptedPassword = passwordEncoder.encode(newPassword);
 
             // Update password in DB API
-            dbApiClient.updatePassword(userId, encryptedPassword);
+            dbApiClient.updatePassword(user.getId(), encryptedPassword);
 
-            System.out.println("Password reset successful for user ID: " + userId);
+            log.info("✅ Password reset successful for user: {}", email);
 
+        } catch (CustomExceptions.InvalidTokenException e) {
+            throw e;
         } catch (Exception e) {
+            log.error("Reset password failed for email: {}", email, e);
             throw new CustomExceptions.BadRequestException("Unable to reset password");
         }
     }
 
     /**
-     * ✅ GET USER FROM TOKEN
+     * GET USER FROM TOKEN
      */
     public Map<String, Object> getUserFromToken(String token) {
         if (!jwtUtil.validateToken(token)) {
@@ -280,18 +322,5 @@ public class AuthService {
         userInfo.put("status", status);
 
         return userInfo;
-    }
-
-    // ========== HELPER METHODS ==========
-
-    private Long convertToLong(Object obj) {
-        if (obj instanceof Integer) {
-            return ((Integer) obj).longValue();
-        } else if (obj instanceof Long) {
-            return (Long) obj;
-        } else if (obj instanceof Number) {
-            return ((Number) obj).longValue();
-        }
-        return null;
     }
 }

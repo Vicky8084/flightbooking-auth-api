@@ -8,8 +8,8 @@ import org.springframework.cloud.openfeign.EnableFeignClients;
 @EnableFeignClients
 public class AuthApiApplication {
 
-	public static void main(String[] args) {
-		SpringApplication.run(AuthApiApplication.class, args);
-	}
-
+    public static void main(String[] args) {
+        SpringApplication.run(AuthApiApplication.class, args);
+        System.out.println("✅ Auth API Started Successfully on port 8083");
+    }
 }
