@@ -21,6 +21,7 @@ public class JwtService {
         );
     }
 
+
     public String generateRefreshTokenFromUser(UserResponse user) {
         return jwtUtil.generateRefreshToken(user.getId(), user.getEmail());
     }
